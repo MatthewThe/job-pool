@@ -110,7 +110,8 @@ class JobPool:
 
         # Limiting inside a worker is too late: its BLAS thread pools already
         # exist by then. Forked workers inherit the limit of the main process,
-        # spawned workers read the environment variables.
+        # spawned workers read the environment variables. Forkserver workers
+        # (default on Linux since Python 3.14) inherit neither, see worker_init.
         self.thread_limits = None
         if single_threaded_workers:
             self.original_env = {var: os.environ.get(var) for var in THREAD_LIMIT_ENV_VARS}
@@ -136,7 +137,7 @@ class JobPool:
         self.pool = NestablePool(
             processes,
             worker_init,
-            initargs=(warningFilter, queue),
+            initargs=(warningFilter, queue, single_threaded_workers),
             maxtasksperchild=self.maxtasksperchild,
         )
 
@@ -237,7 +238,17 @@ class JobPool:
                 raise TimeoutError
 
 
-def worker_init(warningFilter: str, queue: Optional[multiprocessing.Queue] = None):
+def worker_init(
+    warningFilter: str,
+    queue: Optional[multiprocessing.Queue] = None,
+    single_threaded_workers: bool = False,
+):
+    if single_threaded_workers:
+        # forkserver workers get the environment of the forkserver, which may have
+        # started before the main process set it; BLAS is usually not loaded yet here
+        os.environ.update(dict.fromkeys(THREAD_LIMIT_ENV_VARS, "1"))
+        threadpool_limits(limits=1)
+
     if queue:
         queueHandler = QueueHandler(queue)
         logger = logging.getLogger()
