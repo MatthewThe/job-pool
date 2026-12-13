@@ -46,10 +46,13 @@ class NestablePool(multiprocessing.pool.Pool):
         return proc
 
     def check_for_terminated_processes(self):
+        # Only check workers the pool has already reaped (its exitcode is then cached):
+        # polling a live forkserver worker races the pool's own poll, and the loser
+        # of that race reads exitcode 255.
         for proc in self.processes:
-            if proc.exitcode:
+            if proc not in self._pool and proc.exitcode:
                 return proc
-        self.processes = [p for p in self.processes if p.exitcode != 0]
+        self.processes = [p for p in self.processes if p in self._pool or p.exitcode != 0]
 
 
 class AbnormalPoolTerminationError(Exception):
