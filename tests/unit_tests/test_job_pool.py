@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 import pytest
@@ -167,3 +168,27 @@ def test_pool_is_nestable():
 
 if __name__ == "__main__":
     test_write_progress_to_logger()
+
+
+def blas_num_threads(_):
+    import numpy  # noqa: F401, loads the BLAS library
+    from threadpoolctl import threadpool_info
+
+    return [lib["num_threads"] for lib in threadpool_info()]
+
+
+def test_single_threaded_workers():
+    import numpy  # noqa: F401, loads the BLAS library in the main process
+    from threadpoolctl import threadpool_info
+
+    original_limits = [lib["num_threads"] for lib in threadpool_info()]
+    original_env = os.environ.get("OMP_NUM_THREADS")
+
+    pool = JobPool(2, single_threaded_workers=True)
+    for i in range(4):
+        pool.applyAsync(blas_num_threads, [i])
+    results = pool.checkPool()
+
+    assert all(n == 1 for num_threads in results for n in num_threads)
+    assert [lib["num_threads"] for lib in threadpool_info()] == original_limits
+    assert os.environ.get("OMP_NUM_THREADS") == original_env

@@ -1,4 +1,5 @@
 from threadpoolctl import threadpool_limits
+import os
 import time
 import signal
 from typing import Optional
@@ -13,6 +14,8 @@ from tqdm import tqdm
 from job_pool.tqdm_logger import TqdmToLogger
 
 logger = logging.getLogger(__name__)
+
+THREAD_LIMIT_ENV_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
 
 
 # https://stackoverflow.com/questions/6974695/python-process-pool-non-daemonic
@@ -73,6 +76,7 @@ class JobPool:
         write_progress_to_logger: bool = False,
         print_progress_every: int = -1,
         total_jobs: Optional[int] = None,
+        single_threaded_workers: bool = False,
     ):
         """Creates a JobPool object.
 
@@ -98,10 +102,20 @@ class JobPool:
             write_progress_to_logger: by default the tqdm progress is only visible on stdout, enabling this flag also writes tqdm progress to logger. Defaults to False.
             print_progress_every: print progress every n iterations, only used for progress bar. Defaults to -1 (let tqdm decide itself when to print progress).
             total_jobs: total number of jobs, only used for progress bar
+            single_threaded_workers: limit BLAS/OpenMP libraries (e.g. numpy, scipy) in the workers to a single thread, so that each worker uses a single core. Until the pool is stopped, this also limits them in the main process and sets OMP_NUM_THREADS, OPENBLAS_NUM_THREADS and MKL_NUM_THREADS to 1. Defaults to False.
         """
         self.timeout = timeout
         self.maxtasksperchild = maxtasksperchild
         self.write_progress_to_logger = write_progress_to_logger
+
+        # Limiting inside a worker is too late: its BLAS thread pools already
+        # exist by then. Forked workers inherit the limit of the main process,
+        # spawned workers read the environment variables.
+        self.thread_limits = None
+        if single_threaded_workers:
+            self.original_env = {var: os.environ.get(var) for var in THREAD_LIMIT_ENV_VARS}
+            os.environ.update(dict.fromkeys(THREAD_LIMIT_ENV_VARS, "1"))
+            self.thread_limits = threadpool_limits(limits=1)
 
         self.job_queue = multiprocessing.Queue(maxsize=max_jobs_queued)
         tqdm_out = None
@@ -195,6 +209,18 @@ class JobPool:
     def stopPool(self):
         self.pool.terminate()
         self.pool.join()
+        self.restoreThreadLimits()
+
+    def restoreThreadLimits(self):
+        if self.thread_limits is None:
+            return
+        self.thread_limits.restore_original_limits()
+        self.thread_limits = None
+        for var, value in self.original_env.items():
+            if value is None:
+                os.environ.pop(var, None)
+            else:
+                os.environ[var] = value
 
     def checkForTerminatedProcess(self, res):
         start_time = time.time()
